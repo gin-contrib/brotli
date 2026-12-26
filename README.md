@@ -7,6 +7,8 @@
 
 Response compression middleware for [Gin](https://github.com/gin-gonic/gin). It negotiates the encoding from the `Accept-Encoding` request header: `br` is preferred, `gzip` is the fallback, and clients that accept neither get the response unchanged.
 
+Brotli support comes from [andybalholm/brotli](https://github.com/andybalholm/brotli), a pure Go translation of [google/brotli](https://github.com/google/brotli), so cgo is not needed. It is slower than the C implementation, while compressed sizes are close to it.
+
 ## Usage
 
 Download and install it:
@@ -89,6 +91,77 @@ Data below the minimum length is held back until the handler returns. If the han
 ## Security: BREACH
 
 Compression can leak secrets over HTTPS. If one compressed response contains both a secret (such as a CSRF token) and content an attacker controls (such as a reflected query parameter), the attacker can recover the secret from response sizes. See [breachattack.com](https://www.breachattack.com/). Use `WithSkipper` to exclude such responses.
+
+## Benchmarks
+
+Median of 10 runs on an Apple M3 (macOS, Go 1.27.3) with the default levels: brotli 4 and `gzip.DefaultCompression`. The payload is generated JSON.
+
+| Payload | Encoding | Time/op | Body size | Memory/op | Allocs/op |
+| --- | --- | --- | --- | --- | --- |
+| 1 KiB | no middleware | 0.507 µs ± 3% | 1,024 B | 2.00 KiB | 12 |
+| 1 KiB | br | 18.95 µs ± 1% | 169 B (-83.5%) | 1.45 KiB | 16 |
+| 1 KiB | gzip | 7.03 µs ± 1% | 217 B (-78.8%) | 1.71 KiB | 17 |
+| 10 KiB | no middleware | 1.24 µs ± 2% | 10,240 B | 11.01 KiB | 12 |
+| 10 KiB | br | 65.11 µs ± 1% | 980 B (-90.4%) | 2.30 KiB | 16 |
+| 10 KiB | gzip | 27.11 µs ± 0% | 1,254 B (-87.8%) | 5.27 KiB | 20 |
+| 100 KiB | no middleware | 8.65 µs ± 6% | 102,400 B | 105.06 KiB | 12 |
+| 100 KiB | br | 530.6 µs ± 5% | 9,436 B (-90.8%) | 14.89 KiB | 16 |
+| 100 KiB | gzip | 239.4 µs ± 4% | 11,560 B (-88.7%) | 33.58 KiB | 23 |
+
+For this payload, brotli bodies are 18–22% smaller than gzip and take 2.2–2.7 times as long to produce. The JSON is repetitive, so real responses usually compress less. Responses are recorded in memory: network time is not included, and memory includes the recorded body, which is why it is lower with compression.
+
+Reproduce the results with [benchstat](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat):
+
+```sh
+go install golang.org/x/perf/cmd/benchstat@latest
+go test -run '^$' -bench . -benchmem -count=10 . > bench.txt
+benchstat -row /size -col /enc bench.txt
+```
+
+<details>
+<summary>Benchmark code</summary>
+
+From [`brotli_test.go`](brotli_test.go), which also contains the `newRouter` and `newRequest` helpers:
+
+```go
+func BenchmarkMiddleware(b *testing.B) {
+  record := `{"id":%d,"name":"user-%d","email":"user%d@example.com","active":true},`
+  for _, size := range []int{1 << 10, 10 << 10, 100 << 10} {
+    var buf bytes.Buffer
+    buf.WriteByte('[')
+    for i := 0; buf.Len() < size; i++ {
+      fmt.Fprintf(&buf, record, i, i*7919%10007, i)
+    }
+    body := buf.Bytes()[:size]
+    handler := func(c *gin.Context) { c.Data(http.StatusOK, "application/json", body) }
+
+    plain := gin.New()
+    plain.GET("/", handler)
+    for _, bm := range []struct {
+      name, accept string
+      handler      http.Handler
+    }{
+      {"none", "", plain},
+      {"br", "br", newRouter(handler)},
+      {"gzip", "gzip", newRouter(handler)},
+    } {
+      b.Run(fmt.Sprintf("size=%dKiB/enc=%s", size>>10, bm.name), func(b *testing.B) {
+        req := newRequest(b, http.MethodGet, "/", bm.accept)
+        b.ReportAllocs()
+        var written int
+        for b.Loop() {
+          w := httptest.NewRecorder()
+          bm.handler.ServeHTTP(w, req)
+          written = w.Body.Len()
+        }
+        b.ReportMetric(float64(written), "body-bytes")
+      })
+    }
+  }
+}
+```
+
+</details>
 
 ## Do not combine with gin-contrib/gzip
 

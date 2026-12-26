@@ -495,7 +495,7 @@ func BenchmarkMiddleware(b *testing.B) {
 			{"br", "br", newRouter(handler)},
 			{"gzip", "gzip", newRouter(handler)},
 		} {
-			b.Run(fmt.Sprintf("%s/%dKiB", bm.name, size>>10), func(b *testing.B) {
+			b.Run(fmt.Sprintf("size=%dKiB/enc=%s", size>>10, bm.name), func(b *testing.B) {
 				req := newRequest(b, http.MethodGet, "/", bm.accept)
 				b.ReportAllocs()
 				var written int
