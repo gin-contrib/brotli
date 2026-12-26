@@ -74,12 +74,13 @@ Text, JSON, JavaScript, XML, WASM, SVG, `+json` and `+xml` responses that reach 
 
 - responses with status 1xx, 204, 205, 206 or 304
 - responses that already have a `Content-Encoding`
+- responses with a `Content-Digest`, `Repr-Digest`, `Digest` or `Content-MD5` header, which compression would invalidate
 - server-sent events (`text/event-stream`)
 - requests with a `Range` header
 - requests or responses with `Cache-Control: no-transform`
 - upgrade requests such as WebSocket
 
-Data below the minimum length is held back until the handler returns. Call `Flush` to send it immediately; the minimum length is then ignored.
+Data below the minimum length is held back until the handler returns. If the handler sets no `Content-Type`, up to 512 bytes are also held back to detect it. Call `Flush` to send it immediately; the minimum length is then ignored.
 
 ## Vary and skippers
 

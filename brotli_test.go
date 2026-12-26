@@ -255,6 +255,10 @@ func TestDoesNotCompress(t *testing.T) {
 			header: http.Header{"Cache-Control": {"public", "no-transform"}},
 		},
 		{name: "already encoded", header: http.Header{"Content-Encoding": {"zstd"}}},
+		{name: "content digest", header: http.Header{"Content-Digest": {"sha-256=:AA==:"}}},
+		{name: "repr digest", header: http.Header{"Repr-Digest": {"sha-256=:AA==:"}}},
+		{name: "legacy digest", header: http.Header{"Digest": {"sha-256=AA=="}}},
+		{name: "content md5", header: http.Header{"Content-Md5": {"AA=="}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -321,6 +325,27 @@ func TestSniffsUncompressedBody(t *testing.T) {
 		assert.Equal(t, "image/png", resp.Header.Get("Content-Type"))
 		assert.Empty(t, resp.Header.Get("Content-Encoding"))
 		assert.Equal(t, png, resp.Body)
+	})
+	t.Run("short first write", func(t *testing.T) {
+		for _, tt := range []struct{ body, contentType, encoding string }{
+			{html, "text/html; charset=utf-8", "br"},
+			{html[:100], "text/html; charset=utf-8", "br"}, // complete before sniffLen
+			{png, "image/png", ""},
+			{png[:100], "image/png", ""},
+		} {
+			for _, declared := range []bool{false, true} {
+				srv := newServer(t, newRouter(func(c *gin.Context) {
+					if declared {
+						c.Header("Content-Length", strconv.Itoa(len(tt.body)))
+					}
+					write(tt.body[:4], tt.body[4:])(c)
+				}, WithMinLength(1)))
+				resp := do(t, http.MethodGet, srv.URL, "br")
+				assert.Equal(t, tt.contentType, resp.Header.Get("Content-Type"))
+				assert.Equal(t, tt.encoding, resp.Header.Get("Content-Encoding"))
+				assert.Equal(t, tt.body, decodeString(t, tt.encoding, resp.Body))
+			}
+		}
 	})
 	t.Run("sniffing disabled", func(t *testing.T) {
 		w := serve(t, newRouter(func(c *gin.Context) {

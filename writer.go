@@ -64,16 +64,21 @@ func (w *responseWriter) Write(data []byte) (int, error) {
 	}
 
 	compress := w.allowed()
-	if contentType, ok := w.contentType(); ok && !isCompressible(contentType) {
+	contentType, typed := w.contentType()
+	if typed && !isCompressible(contentType) {
 		compress = false
 	}
 	if compress {
+		buffered := w.buffer.Len() + len(data)
 		length, declared := w.declaredLength()
 		if !declared {
-			length = w.buffer.Len() + len(data)
-			if length < w.minLength {
-				return w.buffer.Write(data)
-			}
+			length = buffered
+		}
+		// Below the threshold more data may still reach it. Without a content
+		// type, a short first write is not enough to detect it reliably.
+		if (!declared && length < w.minLength) ||
+			(length >= w.minLength && !typed && buffered < sniffLen) {
+			return w.buffer.Write(data)
 		}
 		compress = length >= w.minLength && w.resolveContentType(data)
 	}
@@ -153,27 +158,32 @@ func (w *responseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // finish completes the response after the handlers returned normally. There is
 // nobody left to report write errors to.
 func (w *responseWriter) finish() {
-	switch w.state {
-	case statePending:
+	if w.state == statePending {
 		w.finishPending()
-	case stateCompressed:
-		if w.failed || w.encoder.Close() != nil {
-			return
-		}
-		w.encoder.Reset(io.Discard) // do not retain the response in the pool
-		w.pool.Put(w.encoder)
-	case statePlain, stateHijacked:
 	}
+	if w.state != stateCompressed || w.failed || w.encoder.Close() != nil {
+		return
+	}
+	w.encoder.Reset(io.Discard) // do not retain the response in the pool
+	w.pool.Put(w.encoder)
 }
 
 func (w *responseWriter) finishPending() {
-	// Any buffered data is below the threshold: reaching it commits.
-	if w.buffer.Len() == 0 && w.request.Method == http.MethodHead {
+	if w.buffer.Len() > 0 {
+		// The data is below the threshold or was held back for sniffing.
+		length, declared := w.declaredLength()
+		if !declared {
+			length = w.buffer.Len()
+		}
+		_ = w.commit(length >= w.minLength && w.allowed() && w.resolveContentType(nil))
+		return
+	}
+	if w.request.Method == http.MethodHead {
 		w.matchGetHeaders()
 	}
 	w.startPlain()
 	if w.wrote {
-		_, _ = w.ResponseWriter.Write(w.buffer.Bytes())
+		_, _ = w.ResponseWriter.Write(nil)
 	}
 }
 
@@ -279,6 +289,12 @@ func (w *responseWriter) allowed() bool {
 		status == http.StatusPartialContent,
 		status == http.StatusNotModified:
 		return false
+	}
+	// Digests cover the encoded body, so compressing would invalidate them.
+	for _, name := range []string{"Content-Digest", "Repr-Digest", "Digest", "Content-MD5"} {
+		if w.Header().Get(name) != "" {
+			return false
+		}
 	}
 	return w.request.Header.Get("Range") == "" &&
 		w.Header().Get("Content-Encoding") == "" &&
