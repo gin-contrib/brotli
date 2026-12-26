@@ -209,8 +209,13 @@ func (w *responseWriter) matchGetHeaders() {
 // without its trailer, so that the client can tell it is incomplete, and its
 // encoder is not reused.
 func (w *responseWriter) abort() {
-	if w.state == statePending {
-		addVary(w.Header())
+	if w.state != statePending {
+		return
+	}
+	addVary(w.Header())
+	if w.wrote {
+		// It described the dropped data, not the response that replaces it.
+		w.Header().Del("Content-Length")
 	}
 }
 

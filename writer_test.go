@@ -116,6 +116,17 @@ func TestPanic(t *testing.T) {
 		assert.Empty(t, resp.Header.Get("Content-Encoding"))
 		assert.Equal(t, "Accept-Encoding", resp.Header.Get("Vary"))
 	})
+	t.Run("before output with Content-Length", func(t *testing.T) {
+		// Without a Content-Type, a short write is held back for sniffing.
+		srv := newPanicServer(t, func(c *gin.Context) {
+			c.Header("Content-Length", "5000")
+			_, _ = c.Writer.WriteString("partial")
+		})
+		resp := do(t, http.MethodGet, srv.URL, "br")
+		assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+		assert.Empty(t, resp.Body)
+		assert.Equal(t, "0", resp.Header.Get("Content-Length"))
+	})
 	t.Run("after output", func(t *testing.T) {
 		srv := newPanicServer(t, func(c *gin.Context) {
 			c.String(http.StatusOK, "partial")
